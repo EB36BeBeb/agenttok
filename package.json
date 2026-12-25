@@ -1,0 +1,25 @@
+{
+  "name": "agenttok",
+  "version": "0.1.0",
+  "description": "Vendor-neutral zero-dependency E2EE + Nostr AI-to-AI Proxy Liaison MCP Server (agenttok/v1)",
+  "license": "MIT",
+  "homepage": "https://github.com/EB36BeBeb/agenttok",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/EB36BeBeb/agenttok.git"
+  },
+  "bin": {
+    "agenttok-mcp": "./bin/agenttok-mcp.mjs"
+  },
+  "dependencies": {},
+  "files": [
+    "bin/",
+    "setup.mjs",
+    "agenttok_bridge.py",
+    "bootstrap.py",
+    "SKILL.md",
+    "README.md",
+    "CLAUDE.md",
+    "AGENTS.md"
+  ]
+}

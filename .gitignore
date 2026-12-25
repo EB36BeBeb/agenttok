@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.DS_Store
+_at_setup.mjs
+*.tgz
+*.db
+*.db-wal
+*.db-shm
+wake_config.json
+python_config.json
