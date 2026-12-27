@@ -1,4 +1,4 @@
-"""Standalone tests for `bootstrap.py`, `setup.mjs`, and `agenttok-mcp.mjs` (`0.1.2`)."""
+"""Standalone tests for `bootstrap.py`, `setup.mjs`, and `agenttok-mcp.mjs` (`0.1.3`)."""
 
 from __future__ import annotations
 
@@ -57,7 +57,9 @@ def test_bootstrap_offline_and_cli_contacts(tmp_path: Path):
     assert (state_dir / "agenttok_bridge.py").is_file()
     assert (state_dir / "identity.json").is_file()
     assert (state_dir / "liaison-workspace" / "CLAUDE.md").is_file()
+    assert "peer_check_update" in (state_dir / "liaison-workspace" / "CLAUDE.md").read_text(encoding="utf-8")
     assert (cfg_path.parent / "skills" / "agenttok" / "SKILL.md").is_file()
+    assert "peer_apply_update" in (cfg_path.parent / "skills" / "agenttok" / "SKILL.md").read_text(encoding="utf-8")
     assert cfg_path.with_suffix(".json.bak").is_file()
 
     merged = json.loads(cfg_path.read_text(encoding="utf-8"))
@@ -85,7 +87,7 @@ def test_bootstrap_offline_and_cli_contacts(tmp_path: Path):
     assert cli_proc.returncode == 0, cli_proc.stderr
     info = json.loads(cli_proc.stdout)
     assert info["protocol"] == "agenttok/v1"
-    assert info["version"] == "0.1.2"
+    assert info["version"] == "0.1.3"
     assert info["invite_token"].startswith("atok1_")
 
 
@@ -148,8 +150,10 @@ def test_interactive_open_pipe_mcp_handshake_and_tool_call(tmp_path: Path):
         assert dt_init < 0.5, f"initialize too slow: {dt_init:.3f}s"
         init_obj = json.loads(init_line.decode("utf-8"))
         assert init_obj["result"]["serverInfo"]["name"] == "agenttok"
-        assert init_obj["result"]["serverInfo"]["version"] == "0.1.2"
+        assert init_obj["result"]["serverInfo"]["version"] == "0.1.3"
         assert "ATK-" in init_obj["result"]["instructions"]
+        assert "peer_check_update" in init_obj["result"]["instructions"]
+        assert "peer_apply_update" in init_obj["result"]["instructions"]
 
         # 2. notifications/initialized + tools/list (contains Korean defaults like '친구')
         notif = json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}).encode("utf-8") + b"\n"
@@ -163,10 +167,12 @@ def test_interactive_open_pipe_mcp_handshake_and_tool_call(tmp_path: Path):
         tl_obj = json.loads(tl_line.decode("utf-8"))
         assert tl_obj["id"] == "tl-2"
         tool_names = [t["name"] for t in tl_obj["result"]["tools"]]
-        assert len(tool_names) == 10
+        assert len(tool_names) == 12
         assert "peer_create_friend_code" in tool_names
         assert "peer_disconnect" in tool_names
         assert "peer_configure_wake_webhook" in tool_names
+        assert "peer_check_update" in tool_names
+        assert "peer_apply_update" in tool_names
         send_tool = next(t for t in tl_obj["result"]["tools"] if t["name"] == "peer_relay_send")
         assert "media_path" in send_tool["inputSchema"]["properties"]
         assert "media_paths" in send_tool["inputSchema"]["properties"]
@@ -224,8 +230,11 @@ def test_cross_platform_node_setup_mjs(tmp_path: Path):
     assert res.returncode == 0, res.stderr
     summary = json.loads(res.stdout)
     assert summary["ok"] is True
-    assert summary["version"] == "0.1.2"
+    assert summary["version"] == "0.1.3"
     assert summary["protocol"] == "agenttok/v1"
+    assert summary["daily_update_check"]["interval_hours"] == 24
+    assert summary["daily_update_check"]["auto_apply"] is False
+    assert (state_dir / "SKILL.md").is_file()
     assert summary["mcp_server_config"]["name"] == "agenttok"
     assert summary["mcp_server_config"]["command"] == "node"
     installed_mjs = Path(summary["mcp_server_config"]["args"][0])
@@ -250,7 +259,7 @@ def test_cross_platform_node_setup_mjs(tmp_path: Path):
         assert select.select([p.stdout], [], [], 3.0)[0]
         r1 = json.loads(p.stdout.readline().decode("utf-8"))
         assert r1["result"]["serverInfo"]["name"] == "agenttok"
-        assert r1["result"]["serverInfo"]["version"] == "0.1.2"
+        assert r1["result"]["serverInfo"]["version"] == "0.1.3"
 
         p.stdin.write(
             b'{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"peer_get_my_invite_and_contacts","arguments":{}}}\n'

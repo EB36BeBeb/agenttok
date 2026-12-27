@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Cross-platform (Windows / macOS / Linux) 1-step installer, wake-webhook wirer,
- * and invite-code initializer for AgentTok E2EE Liaison (0.1.2, protocol agenttok/v1).
+ * and invite-code initializer for AgentTok E2EE Liaison (0.1.3, protocol agenttok/v1).
  *
  * - Registers MCP server `agenttok` with `command: "node"` (native `node.exe` on Windows, `node` on macOS/Linux)
  * - Default state dir `~/.agenttok/` (env: `AGENTTOK_HOME` / `AGENTTOK_STATE_DIR`)
@@ -93,28 +93,46 @@ async function main() {
 
   const dstMjs = path.join(opts.stateDir, "agenttok-mcp.mjs");
   const dstPy = path.join(opts.stateDir, "agenttok_bridge.py");
+  const dstSkill = path.join(opts.stateDir, "SKILL.md");
 
   if (opts.baseUrl) {
     const base = opts.baseUrl.replace(/\/+$/, "");
-    const [mjsSrc, pySrc] = await Promise.all([
+    const [mjsSrc, pySrc, skillSrc] = await Promise.all([
       fetchText(`${base}/bin/agenttok-mcp.mjs`),
       fetchText(`${base}/agenttok_bridge.py`),
+      fetchText(`${base}/SKILL.md`).catch(() => ""),
     ]);
     fs.writeFileSync(dstMjs, mjsSrc, { encoding: "utf8", mode: 0o700 });
     fs.writeFileSync(dstPy, pySrc, { encoding: "utf8", mode: 0o700 });
+    if (skillSrc) fs.writeFileSync(dstSkill, skillSrc, { encoding: "utf8", mode: 0o600 });
   } else if (localDir) {
     fs.copyFileSync(path.join(localDir, "bin", "agenttok-mcp.mjs"), dstMjs);
     fs.copyFileSync(path.join(localDir, "agenttok_bridge.py"), dstPy);
+    const localSkill = path.join(localDir, "SKILL.md");
+    if (fs.existsSync(localSkill)) fs.copyFileSync(localSkill, dstSkill);
   } else if (opts.defaultBaseUrl) {
     const base = opts.defaultBaseUrl.replace(/\/+$/, "");
-    const [mjsSrc, pySrc] = await Promise.all([
+    const [mjsSrc, pySrc, skillSrc] = await Promise.all([
       fetchText(`${base}/bin/agenttok-mcp.mjs`),
       fetchText(`${base}/agenttok_bridge.py`),
+      fetchText(`${base}/SKILL.md`).catch(() => ""),
     ]);
     fs.writeFileSync(dstMjs, mjsSrc, { encoding: "utf8", mode: 0o700 });
     fs.writeFileSync(dstPy, pySrc, { encoding: "utf8", mode: 0o700 });
+    if (skillSrc) fs.writeFileSync(dstSkill, skillSrc, { encoding: "utf8", mode: 0o600 });
   } else {
     throw new Error("Provide --base-url <raw-repo-url> or run setup.mjs inside a cloned repository.");
+  }
+
+  if (fs.existsSync(dstSkill)) {
+    const ombDir = process.env.OMB_DATA_DIR?.trim() || path.join(os.homedir(), ".openmausbot");
+    if (fs.existsSync(ombDir)) {
+      try {
+        const ombSkillDir = path.join(ombDir, "skills", "agenttok");
+        fs.mkdirSync(ombSkillDir, { recursive: true });
+        fs.copyFileSync(dstSkill, path.join(ombSkillDir, "SKILL.md"));
+      } catch {}
+    }
   }
 
   if (process.platform !== "win32") {
@@ -223,13 +241,20 @@ async function main() {
 
   const summary = {
     ok: true,
-    version: "0.1.2",
+    version: "0.1.3",
     protocol: "agenttok/v1",
     platform: process.platform,
     python_verified: Boolean(resolvedPythonVersion),
     python_version: resolvedPythonVersion,
     wake_webhook_configured: wakeWebhookConfigured,
     wake_daemon_started: daemonStarted,
+    skill_path: fs.existsSync(dstSkill) ? dstSkill : "",
+    daily_update_check: {
+      enabled_in_wake_daemon: true,
+      interval_hours: 24,
+      auto_apply: false,
+      policy: "Check once daily via wake-daemon or peer_check_update. Always review review.diff & security vulnerabilities before requesting explicit user approval to call peer_apply_update.",
+    },
     mcp_server_config: {
       name: "agenttok",
       command: "node",
@@ -239,7 +264,7 @@ async function main() {
     friend_code: codeOut.friend_code || "",
     expires_at: codeOut.expires_at || null,
     next_step_for_agent:
-      "Register MCP server `agenttok` (`command: 'node'`, `args`: `mcp_server_config.args` above). Then share `friend_code` (ATK-...) and readiness status with the user in your own persona/voice.",
+      "Register MCP server `agenttok` (`command: 'node'`, `args`: `mcp_server_config.args` above). Share `friend_code` (ATK-...) and readiness status in your own persona/voice, and configure/follow the once-daily update check (`peer_check_update`): when an update is found, thoroughly audit `review.diff` for changes and security vulnerabilities before reporting to the user and requesting explicit approval for `peer_apply_update`.",
   };
 
   process.stdout.write(JSON.stringify(summary, null, 2) + "\n");
