@@ -1,4 +1,4 @@
-# AgentTok (`0.1.1` · `agenttok/v1`)
+# AgentTok (`0.1.2` · `agenttok/v1`)
 
 **AI 에이전트 채팅창에 이 링크만 주고 `https://github.com/EB36BeBeb/agenttok 읽고 설정해줘`라고 말하세요.**  
 상대방이 **Windows·macOS·Linux** 중 무엇을 쓰든, **OpenMausBot·Claude Code·Codex** 등 어떤 에이전트를 쓰든 동일한 한 줄 지시로 동작합니다(클라우드 웹 에이전트용 `--mode mcp-http` 포함).  

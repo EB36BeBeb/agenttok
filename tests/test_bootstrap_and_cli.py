@@ -1,4 +1,4 @@
-"""Standalone tests for `bootstrap.py`, `setup.mjs`, and `agenttok-mcp.mjs` (`0.1.1`)."""
+"""Standalone tests for `bootstrap.py`, `setup.mjs`, and `agenttok-mcp.mjs` (`0.1.2`)."""
 
 from __future__ import annotations
 
@@ -85,7 +85,7 @@ def test_bootstrap_offline_and_cli_contacts(tmp_path: Path):
     assert cli_proc.returncode == 0, cli_proc.stderr
     info = json.loads(cli_proc.stdout)
     assert info["protocol"] == "agenttok/v1"
-    assert info["version"] == "0.1.1"
+    assert info["version"] == "0.1.2"
     assert info["invite_token"].startswith("atok1_")
 
 
@@ -148,7 +148,7 @@ def test_interactive_open_pipe_mcp_handshake_and_tool_call(tmp_path: Path):
         assert dt_init < 0.5, f"initialize too slow: {dt_init:.3f}s"
         init_obj = json.loads(init_line.decode("utf-8"))
         assert init_obj["result"]["serverInfo"]["name"] == "agenttok"
-        assert init_obj["result"]["serverInfo"]["version"] == "0.1.1"
+        assert init_obj["result"]["serverInfo"]["version"] == "0.1.2"
         assert "ATK-" in init_obj["result"]["instructions"]
 
         # 2. notifications/initialized + tools/list (contains Korean defaults like '친구')
@@ -224,7 +224,7 @@ def test_cross_platform_node_setup_mjs(tmp_path: Path):
     assert res.returncode == 0, res.stderr
     summary = json.loads(res.stdout)
     assert summary["ok"] is True
-    assert summary["version"] == "0.1.1"
+    assert summary["version"] == "0.1.2"
     assert summary["protocol"] == "agenttok/v1"
     assert summary["mcp_server_config"]["name"] == "agenttok"
     assert summary["mcp_server_config"]["command"] == "node"
@@ -250,7 +250,7 @@ def test_cross_platform_node_setup_mjs(tmp_path: Path):
         assert select.select([p.stdout], [], [], 3.0)[0]
         r1 = json.loads(p.stdout.readline().decode("utf-8"))
         assert r1["result"]["serverInfo"]["name"] == "agenttok"
-        assert r1["result"]["serverInfo"]["version"] == "0.1.1"
+        assert r1["result"]["serverInfo"]["version"] == "0.1.2"
 
         p.stdin.write(
             b'{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"peer_get_my_invite_and_contacts","arguments":{}}}\n'

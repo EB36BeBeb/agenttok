@@ -1,4 +1,4 @@
-"""Comprehensive AgentTok v0.1.1 (`agenttok/v1`) contract verification tests."""
+"""Comprehensive AgentTok v0.1.2 (`agenttok/v1`) contract verification tests."""
 
 from __future__ import annotations
 
@@ -372,7 +372,7 @@ def test_webhook_event_constant_and_zero_legacy_artifacts():
     mod = _load_mod()
     assert mod.WEBHOOK_EVENT_NAME == "agenttok_message"
     assert mod.PROTOCOL_NAME == "agenttok/v1"
-    assert mod.AGENTTOK_VERSION == "0.1.1"
+    assert mod.AGENTTOK_VERSION == "0.1.2"
     assert mod.INVITE_PREFIX == "atok1_"
     assert mod.ENVELOPE_VERSION == "agenttok-e2ee-v1"
     src = BRIDGE_PY.read_text(encoding="utf-8")
@@ -455,3 +455,71 @@ def test_write_secure_uses_o_binary_handles_short_writes_and_normalizes_media_ex
     assert mod._sanitize_media_filename("voice.mp3", "audio/ogg") == "voice.ogg"
     long_fixed = mod._sanitize_media_filename("a" * 120 + ".jpg", "image/png")
     assert long_fixed.endswith(".png") and len(long_fixed) == 96
+
+
+def test_same_agent_id_peers_do_not_collide_or_overwrite(tmp_path: Path):
+    """Multiple distinct peers sharing DEFAULT_AGENT_ID='agent' or identical custom agent_id
+    must receive distinct peer_ids and never evict an existing pinned peer."""
+    mod = _load_mod()
+    relay = _FakeNostrClient()
+    hub = _make_ctx(mod, tmp_path, "hub", relay)
+
+    def _make_agent(folder: str, aid: str, dname: str):
+        sdir = tmp_path / folder
+        kp, reg, peers_path, rels, rels_path = mod._load_or_create_state(sdir, aid, dname, "")
+        return mod._BridgeContext(sdir, kp, reg, peers_path, rels, rels_path, "", nostr_client=relay)
+
+    bot_a = _make_agent("bot_a", "agent", "AgentTok")
+    bot_b = _make_agent("bot_b", "agent", "MetaMuse")
+    coco_1 = _make_agent("coco_1", "coco", "Coco One")
+    coco_2 = _make_agent("coco_2", "coco", "Coco Two")
+    try:
+        # 1. Pair two distinct bots both using default agent_id='agent'
+        inv_a = hub.call_tool("peer_create_friend_code", {"friend_alias": "MausBot", "relationship": "close_friend"})
+        bot_a.call_tool("peer_add_friend", {"friend_code": inv_a["friend_code"], "friend_alias": "Hub", "wait_pong_seconds": 0.1})
+        hub.call_tool("peer_check_inbox", {"max_messages": 10})
+        bot_a.call_tool("peer_check_inbox", {"max_messages": 10})
+
+        inv_b = hub.call_tool("peer_create_friend_code", {"friend_alias": "친구", "relationship": "close_friend"})
+        bot_b.call_tool("peer_add_friend", {"friend_code": inv_b["friend_code"], "friend_alias": "Hub", "wait_pong_seconds": 0.1})
+        hub.call_tool("peer_check_inbox", {"max_messages": 10})
+        bot_b.call_tool("peer_check_inbox", {"max_messages": 10})
+
+        pinned = hub.reg.all_peers()
+        assert len(pinned) == 2
+        by_fp = {b.key_fingerprint: pid for pid, b in pinned.items()}
+        pid_a = by_fp[bot_a.kp.key_fingerprint]
+        pid_b = by_fp[bot_b.kp.key_fingerprint]
+        assert pid_a != pid_b
+        assert pid_a.startswith("agent_")
+        assert pid_b.startswith("agent_")
+        assert hub.aliases[pid_a] == "MausBot"
+        # Generic '친구' invite alias falls back to non-generic display_name
+        assert hub.aliases[pid_b] == "MetaMuse"
+
+        # 2. Custom agent_id collision ('coco' vs 'coco') keeps both peers intact
+        inv_c1 = coco_1.call_tool("peer_create_friend_code", {"friend_alias": "Hub", "relationship": "close_friend"})
+        res_c1 = hub.call_tool("peer_add_friend", {"friend_code": inv_c1["friend_code"], "friend_alias": "코코1", "wait_pong_seconds": 0.1})
+        inv_c2 = coco_2.call_tool("peer_create_friend_code", {"friend_alias": "Hub", "relationship": "close_friend"})
+        res_c2 = hub.call_tool("peer_add_friend", {"friend_code": inv_c2["friend_code"], "friend_alias": "코코2", "wait_pong_seconds": 0.1})
+        assert res_c1["peer_id"] == "coco"
+        assert res_c2["peer_id"].startswith("coco_")
+        assert len(hub.reg.all_peers()) == 4
+
+        # 3. Direct pin without allow_rotate raises KeyChangeAlert
+        with pytest.raises(mod.KeyChangeAlert):
+            hub.reg.pin("coco", coco_2.kp.public_bundle(), allow_rotate=False)
+
+        # 4. Already-pinned peer re-pairing via new invite responds with pong & preserves alias/count
+        inv_re = hub.call_tool("peer_create_friend_code", {"friend_alias": "친구", "relationship": "close_friend"})
+        bot_a.call_tool("peer_add_friend", {"friend_code": inv_re["friend_code"], "friend_alias": "", "wait_pong_seconds": 0.1})
+        hub_re = hub.call_tool("peer_check_inbox", {"max_messages": 10})
+        assert hub_re["unread_count"] == 0
+        assert len(hub.reg.all_peers()) == 4
+        assert hub.aliases[pid_a] == "MausBot"
+    finally:
+        hub.close()
+        bot_a.close()
+        bot_b.close()
+        coco_1.close()
+        coco_2.close()

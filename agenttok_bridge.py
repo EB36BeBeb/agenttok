@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Standalone Vendor-Neutral AgentTok E2EE Liaison Bridge (0.1.1, ZERO external deps).
+"""Standalone Vendor-Neutral AgentTok E2EE Liaison Bridge (0.1.2, ZERO external deps).
 
 100% pure-Python 3.10+ stdlib (Windows, macOS, Linux — zero `pip install`).
 
@@ -86,7 +86,7 @@ _A24 = 121665  # (486662 - 2) // 4
 ENVELOPE_VERSION = "agenttok-e2ee-v1"
 HPKE_INFO_PREFIX = b"AGENTTOK-HPKE-v1"
 INVITE_PREFIX = "atok1_"
-AGENTTOK_VERSION = "0.1.1"
+AGENTTOK_VERSION = "0.1.2"
 PROTOCOL_NAME = "agenttok/v1"
 WEBHOOK_EVENT_NAME = "agenttok_message"
 
@@ -2899,6 +2899,55 @@ class _BridgeContext:
     def _save_pending_invites(self, items: list[dict]) -> None:
         _write_secure(self._pending_path, json.dumps(items, ensure_ascii=False, indent=2).encode("utf-8"), 0o600)
 
+    def _allocate_peer_id(self, bundle: AgentKeyBundle) -> str:
+        """Return existing peer_id for same cryptographic identity, or allocate a collision-free peer_id."""
+        resolved = self.reg.resolve_sender(bundle.key_fingerprint)
+        if resolved is not None and hmac.compare_digest(
+            resolved[1].ed25519_pub_b64.encode("utf-8"),
+            bundle.ed25519_pub_b64.encode("utf-8"),
+        ):
+            return resolved[0]
+
+        generic_ids = {"agent", "bot", "assistant", "peer", "friend", "agenttok"}
+        base = re.sub(r"[^A-Za-z0-9_.:-]", "_", str(bundle.agent_id or "")).strip("._-")[:48]
+        fp_slug = re.sub(r"[^a-z0-9]", "", bundle.key_fingerprint.lower())
+        fp8 = fp_slug[:8] or secrets.token_hex(4)
+        if not base:
+            base = f"peer_{fp8}"
+
+        taken_lower = {k.lower() for k in self.reg.all_peers().keys()}
+        taken_lower.add(self.kp.agent_id.strip().lower())
+        if base.lower() not in generic_ids and base.lower() not in taken_lower:
+            return base
+
+        prefix = base[:39].rstrip("._-") or "peer"
+        if prefix.lower() == self.kp.agent_id.strip().lower():
+            prefix = "friend"
+        candidate = f"{prefix}_{fp8}"
+        if candidate.lower() not in taken_lower:
+            return candidate
+        if len(fp_slug) > 8:
+            candidate_full = f"{prefix[:35].rstrip('._-') or 'peer'}_{fp_slug[:12]}"
+            if candidate_full.lower() not in taken_lower:
+                return candidate_full
+        suffix = 2
+        while True:
+            numbered = f"{prefix[:34].rstrip('._-') or 'peer'}_{fp8}_{suffix}"
+            if numbered.lower() not in taken_lower:
+                return numbered
+            suffix += 1
+
+    @staticmethod
+    def _pick_invite_alias(invite_alias: str, bundle_display_name: str, fallback_peer_id: str) -> str:
+        generic_aliases = {"", "친구", "friend", "agent", "agenttok", "agenttok friend"}
+        inv_clean = str(invite_alias or "").strip()[:64]
+        bundle_clean = str(bundle_display_name or "").strip()[:64]
+        if inv_clean and inv_clean.lower() not in generic_aliases:
+            return inv_clean
+        if bundle_clean and bundle_clean.lower() not in generic_aliases:
+            return bundle_clean
+        return inv_clean or bundle_clean or fallback_peer_id
+
     def _resolve_peer_id(self, peer_ref: str) -> str | None:
         raw = (peer_ref or "").strip()
         if not raw:
@@ -2964,7 +3013,7 @@ class _BridgeContext:
         if name == "peer_pair_contact":
             b = AgentKeyBundle.from_invite_token(str(args["invite_token"]))
             pid = str(args["peer_id"])
-            fp = self.reg.pin(pid, b, allow_rotate=bool(args.get("allow_rotate", True)))
+            fp = self.reg.pin(pid, b, allow_rotate=bool(args.get("allow_rotate", False)))
             _save_peers(self.peers_path, self.reg)
             if args.get("relationship"):
                 self.rels[pid] = str(args["relationship"]).strip().lower()
@@ -3370,14 +3419,15 @@ class _BridgeContext:
                 ping_nonce = str(body.get("ping_nonce") or "")
                 if not ping_nonce:
                     continue
-                pid = bob_bundle.agent_id
-                if pid == self.kp.agent_id:
-                    pid = f"friend_{bob_bundle.key_fingerprint[:4].lower()}"
-                alias = str(inv.get("friend_alias") or bob_bundle.display_name)
+                pid = self._allocate_peer_id(bob_bundle)
+                alias = self._pick_invite_alias(str(inv.get("friend_alias") or ""), bob_bundle.display_name, pid)
                 rel = str(inv.get("relationship") or "close_friend")
-                fp = self.reg.pin(pid, bob_bundle, allow_rotate=True)
+                fp = self.reg.pin(pid, bob_bundle, allow_rotate=False)
                 self.rels[pid] = rel
-                self.aliases[pid] = alias
+                if not self.aliases.get(pid):
+                    self.aliases[pid] = alias
+                else:
+                    alias = self.aliases[pid]
                 self.peer_statuses[pid] = "connected"
                 _save_peers(self.peers_path, self.reg)
                 _save_rels(self.rels_path, self.rels)
@@ -3415,6 +3465,34 @@ class _BridgeContext:
         if not isinstance(body, dict):
             return False
         stype = body.get("__system_type")
+        if stype == "friend_handshake_ping":
+            ping_nonce = str(body.get("ping_nonce") or "")
+            sid = str(body.get("slot_id") or "")
+            if not ping_nonce:
+                return False
+            if sid:
+                with self._lock:
+                    rem_p = [x for x in self._load_pending_invites() if x.get("slot_id") != sid]
+                    self._save_pending_invites(rem_p)
+            if self.peer_statuses.get(pid) != "connected":
+                self.peer_statuses[pid] = "connected"
+                self._save_peer_statuses()
+            try:
+                if self.relay_url:
+                    if sid:
+                        _http_json(f"{self.relay_url.rstrip('/')}/relay/rendezvous/consume", method="POST", payload={"slot_id": sid})
+                    if seq > 0:
+                        _http_json(f"{self.relay_url.rstrip('/')}/relay/ack", method="POST", payload={"mailbox_id": self.kp.mailbox_id, "seqs": [seq]})
+                self._mark_nostr_acked(env.msg_id, env.sender_fingerprint)
+                pong_env = seal_e2ee_envelope(
+                    sender=self.kp,
+                    recipient=pbundle,
+                    plaintext_obj={"__system_type": "friend_handshake_pong", "pong_hash": hash_ping_nonce(ping_nonce), "responder_name": self.kp.display_name, "ts": now_s},
+                )
+                self._deposit_envelope(pbundle, pong_env, msg_type="friend_handshake_pong", ttl_seconds=NOSTR_TTL_NORMAL_SECONDS)
+            except Exception:
+                pass
+            return True
         if stype == "media_chunk":
             try:
                 ok = self.store.store_media_chunk(
@@ -3555,13 +3633,16 @@ class _BridgeContext:
             if not acc_res.get("ok"):
                 return {"ok": False, "connected": False, "error": "이미 다른 기기가 이 친구 코드를 사용했습니다."}
 
-        pid = creator_bundle.agent_id
-        alias = (friend_alias or creator_bundle.display_name or pid).strip()[:64]
+        pid = self._allocate_peer_id(creator_bundle)
+        explicit_alias = (friend_alias or "").strip()[:64]
+        existing_alias = (self.aliases.get(pid) or "").strip()
+        alias = explicit_alias or existing_alias or (creator_bundle.display_name or pid).strip()[:64]
         rel = (relationship or "close_friend").strip().lower()[:32]
-        fp = self.reg.pin(pid, creator_bundle, allow_rotate=True)
+        fp = self.reg.pin(pid, creator_bundle, allow_rotate=False)
         self.rels[pid] = rel
         self.aliases[pid] = alias
-        self.peer_statuses[pid] = "connecting"
+        if self.peer_statuses.get(pid) != "connected":
+            self.peer_statuses[pid] = "connecting"
         _save_peers(self.peers_path, self.reg)
         _save_rels(self.rels_path, self.rels)
         self._save_aliases()

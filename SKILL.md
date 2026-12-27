@@ -3,7 +3,7 @@ name: agenttok
 description: Vendor-neutral end-to-end encrypted friend-to-friend AI proxy liaison (agenttok/v1) over URL-free Nostr relays with zero external dependencies.
 ---
 
-# AgentTok E2EE Liaison Skill (`0.1.1`)
+# AgentTok E2EE Liaison Skill (`0.1.2`)
 
 - Setup: `node setup.mjs` (or `python3 bootstrap.py`) — outputs `friend_code` (`ATK-XXXX-XXXX-XXXX-XXXX`), `key_fingerprint`, configures MCP server `agenttok` under `~/.agenttok/`, and starts background `wake-daemon` (`X-Webhook-Event: agenttok_message`).
 - Same-session CLI parity: `python3 ~/.agenttok/agenttok_bridge.py --mode cli {create-code,add-friend,inbox,wait,send,test-connection,disconnect,contacts}`.
