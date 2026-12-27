@@ -111,6 +111,28 @@ _EXT_BY_MIME: dict[str, str] = {
     "audio/wav": ".wav",
     "audio/mp4": ".m4a",
 }
+_ACCEPTED_EXTS_BY_MIME: dict[str, frozenset[str]] = {
+    "image/png": frozenset({".png"}),
+    "image/jpeg": frozenset({".jpg", ".jpeg"}),
+    "image/gif": frozenset({".gif"}),
+    "image/webp": frozenset({".webp"}),
+    "audio/ogg": frozenset({".ogg", ".opus"}),
+    "audio/mpeg": frozenset({".mp3"}),
+    "audio/wav": frozenset({".wav"}),
+    "audio/mp4": frozenset({".m4a", ".mp4"}),
+}
+_REPLACEABLE_MEDIA_EXTS: frozenset[str] = frozenset({".bin"}).union(*_ACCEPTED_EXTS_BY_MIME.values())
+_O_BINARY = getattr(os, "O_BINARY", 0)
+
+
+def _write_all_fd(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    written = 0
+    while written < len(view):
+        n = os.write(fd, view[written:])
+        if n <= 0:
+            raise OSError("short write: os.write returned 0 bytes")
+        written += n
 
 _ZERO_POINT = (0, 1, 1, 0)
 _ZERO_KEY = b"\x00" * 32
@@ -673,9 +695,9 @@ class AgentKeyPair:
         p = Path(path)
         p.parent.mkdir(parents=True, exist_ok=True)
         raw = json.dumps(self.to_storage_dict(), ensure_ascii=False, indent=2).encode("utf-8")
-        fd = os.open(str(p), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        fd = os.open(str(p), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | _O_BINARY, 0o600)
         try:
-            os.write(fd, raw)
+            _write_all_fd(fd, raw)
         finally:
             os.close(fd)
         os.chmod(p, 0o600)
@@ -1973,9 +1995,9 @@ def _chmod_safe(path: Path, mode: int) -> None:
 
 def _write_secure(path: Path, data: bytes, mode: int = 0o600) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | _O_BINARY, mode)
     try:
-        os.write(fd, data)
+        _write_all_fd(fd, data)
     finally:
         os.close(fd)
     _chmod_safe(path, mode)
@@ -2136,12 +2158,16 @@ def _sanitize_media_filename(name: str, mime_type: str) -> str:
     ext = _EXT_BY_MIME.get(mime_type, "")
     if not base:
         return f"attachment{ext}"
-    if len(base) > 96:
-        stem, old_ext = os.path.splitext(base)
-        base = f"{stem[:80]}{old_ext or ext}"
-    if ext and not os.path.splitext(base)[1]:
-        base = f"{base}{ext}"
-    return base
+    stem, old_ext = os.path.splitext(base)
+    old_ext_l = old_ext.lower()
+    accepted = _ACCEPTED_EXTS_BY_MIME.get(mime_type, frozenset({ext}) if ext else frozenset())
+    if ext and (not old_ext or (old_ext_l in _REPLACEABLE_MEDIA_EXTS and old_ext_l not in accepted)):
+        final_ext = ext
+    else:
+        final_ext = old_ext
+    if len(stem) + len(final_ext) > 96:
+        stem = stem[: max(1, 96 - len(final_ext))].rstrip(" .") or "attachment"
+    return f"{stem}{final_ext}"
 
 
 def _build_blossom_auth_header(cipher_sha256: str, *, now_ts: int | None = None) -> str:

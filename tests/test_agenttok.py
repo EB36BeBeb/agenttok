@@ -400,3 +400,58 @@ def test_webhook_event_constant_and_zero_legacy_artifacts():
         text = p.read_text(encoding="utf-8", errors="ignore")
         for bad in forbidden_substrings:
             assert bad not in text, f"Forbidden legacy/hardcoded token '{bad}' found in {p.relative_to(REPO_ROOT)}"
+
+
+def test_write_secure_uses_o_binary_handles_short_writes_and_normalizes_media_ext(tmp_path: Path, monkeypatch):
+    import os
+
+    mod = _load_mod()
+    png_payload = b"\x89PNG\r\n\x1a\n" + b"line1\nline2\n" + (b"\x00\x0a\x0d\x0a" * 64) + b"IEND\xaeB`\x82"
+
+    # Simulate Windows O_BINARY flag presence + short os.write chunks
+    fake_o_binary = 0x8000
+    monkeypatch.setattr(mod, "_O_BINARY", fake_o_binary)
+    real_open = os.open
+    real_write = os.write
+    seen_flags: list[int] = []
+    write_sizes: list[int] = []
+
+    def _spy_open(path, flags, mode=0o777, *args, **kwargs):
+        seen_flags.append(flags)
+        return real_open(path, flags & ~fake_o_binary, mode, *args, **kwargs)
+
+    def _short_write(fd, data):
+        chunk = bytes(data)[:17]
+        n = real_write(fd, chunk)
+        write_sizes.append(n)
+        return n
+
+    monkeypatch.setattr(mod.os, "open", _spy_open)
+    monkeypatch.setattr(mod.os, "write", _short_write)
+
+    out_media = tmp_path / "inbound.png"
+    mod._write_secure(out_media, png_payload, 0o600)
+    assert out_media.read_bytes() == png_payload
+    assert hashlib.sha256(out_media.read_bytes()).hexdigest() == hashlib.sha256(png_payload).hexdigest()
+    assert seen_flags[-1] & fake_o_binary == fake_o_binary
+    assert len(write_sizes) > 1
+
+    # save_secure must also pass O_BINARY and handle short writes
+    kp = mod.AgentKeyPair.generate("tester_id", "tester")
+    kp_path = tmp_path / "id.key.json"
+    kp.save_secure(kp_path)
+    assert seen_flags[-1] & fake_o_binary == fake_o_binary
+    assert json.loads(kp_path.read_text(encoding="utf-8"))["display_name"] == "tester"
+
+    # Extension normalization against sniffed magic-byte MIME
+    assert mod._sanitize_media_filename("scan.jpg", "image/png") == "scan.png"
+    assert mod._sanitize_media_filename("scan.JPEG", "image/png") == "scan.png"
+    assert mod._sanitize_media_filename("photo.jpeg", "image/jpeg") == "photo.jpeg"
+    assert mod._sanitize_media_filename("photo.jpg", "image/jpeg") == "photo.jpg"
+    assert mod._sanitize_media_filename("clip.png", "image/webp") == "clip.webp"
+    assert mod._sanitize_media_filename("media.bin", "image/png") == "media.png"
+    assert mod._sanitize_media_filename("voice", "audio/ogg") == "voice.ogg"
+    assert mod._sanitize_media_filename("voice.opus", "audio/ogg") == "voice.opus"
+    assert mod._sanitize_media_filename("voice.mp3", "audio/ogg") == "voice.ogg"
+    long_fixed = mod._sanitize_media_filename("a" * 120 + ".jpg", "image/png")
+    assert long_fixed.endswith(".png") and len(long_fixed) == 96
