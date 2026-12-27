@@ -1,4 +1,4 @@
-"""Comprehensive AgentTok v0.1.0 (`agenttok/v1`) contract verification tests."""
+"""Comprehensive AgentTok v0.1.1 (`agenttok/v1`) contract verification tests."""
 
 from __future__ import annotations
 
@@ -372,7 +372,7 @@ def test_webhook_event_constant_and_zero_legacy_artifacts():
     mod = _load_mod()
     assert mod.WEBHOOK_EVENT_NAME == "agenttok_message"
     assert mod.PROTOCOL_NAME == "agenttok/v1"
-    assert mod.AGENTTOK_VERSION == "0.1.0"
+    assert mod.AGENTTOK_VERSION == "0.1.1"
     assert mod.INVITE_PREFIX == "atok1_"
     assert mod.ENVELOPE_VERSION == "agenttok-e2ee-v1"
     src = BRIDGE_PY.read_text(encoding="utf-8")

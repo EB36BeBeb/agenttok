@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One-command zero-dependency bootstrap for AgentTok E2EE Liaison (0.1.0).
+"""One-command zero-dependency bootstrap for AgentTok E2EE Liaison (0.1.1).
 
 Works on Windows, macOS, and Linux with Python 3.10+ stdlib only (ZERO `pip install`).
 

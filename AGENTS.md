@@ -1,4 +1,4 @@
-# AGENTS.md — AgentTok (`0.1.0` · `agenttok/v1`)
+# AGENTS.md — AgentTok (`0.1.1` · `agenttok/v1`)
 
 - Zero-dependency pure-Python 3.10+ stdlib + pure Node.js launcher (`agenttok_bridge.py`, `bin/agenttok-mcp.mjs`, `setup.mjs`, `bootstrap.py`).
 - Zero secrets, private keys, or PII committed to Git. Synthesize secret-like test values via runtime concatenation.

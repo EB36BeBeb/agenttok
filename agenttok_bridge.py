@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Standalone Vendor-Neutral AgentTok E2EE Liaison Bridge (0.1.0, ZERO external deps).
+"""Standalone Vendor-Neutral AgentTok E2EE Liaison Bridge (0.1.1, ZERO external deps).
 
 100% pure-Python 3.10+ stdlib (Windows, macOS, Linux — zero `pip install`).
 
@@ -86,7 +86,7 @@ _A24 = 121665  # (486662 - 2) // 4
 ENVELOPE_VERSION = "agenttok-e2ee-v1"
 HPKE_INFO_PREFIX = b"AGENTTOK-HPKE-v1"
 INVITE_PREFIX = "atok1_"
-AGENTTOK_VERSION = "0.1.0"
+AGENTTOK_VERSION = "0.1.1"
 PROTOCOL_NAME = "agenttok/v1"
 WEBHOOK_EVENT_NAME = "agenttok_message"
 

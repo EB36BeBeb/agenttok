@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Cross-platform (Windows / macOS / Linux) 1-step installer, wake-webhook wirer,
- * and invite-code initializer for AgentTok E2EE Liaison (0.1.0, protocol agenttok/v1).
+ * and invite-code initializer for AgentTok E2EE Liaison (0.1.1, protocol agenttok/v1).
  *
  * - Registers MCP server `agenttok` with `command: "node"` (native `node.exe` on Windows, `node` on macOS/Linux)
  * - Default state dir `~/.agenttok/` (env: `AGENTTOK_HOME` / `AGENTTOK_STATE_DIR`)
@@ -223,7 +223,7 @@ async function main() {
 
   const summary = {
     ok: true,
-    version: "0.1.0",
+    version: "0.1.1",
     protocol: "agenttok/v1",
     platform: process.platform,
     python_verified: Boolean(resolvedPythonVersion),

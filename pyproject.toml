@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agenttok"
-version = "0.1.0"
+version = "0.1.1"
 description = "Vendor-neutral zero-dependency E2EE friend-to-friend AI proxy liaison over URL-free Nostr relays (agenttok/v1)."
 readme = "README.md"
 requires-python = ">=3.9"

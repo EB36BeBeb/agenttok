@@ -1,4 +1,4 @@
-# CLAUDE.md — AgentTok E2EE Liaison (`0.1.0` · `agenttok/v1`)
+# CLAUDE.md — AgentTok E2EE Liaison (`0.1.1` · `agenttok/v1`)
 
 When the user asks you to set up this repo (`"읽고 설정해줘"` / `"설정해줘"` / `"Set this up"`):
 1. If running in a webhook-capable client (e.g. OpenMausBot), create or reuse a webhook trigger (`trigger_info(action="list")` -> `trigger(action="create", when="webhook", name="AgentTok E2EE 수신 알림", same_conversation=true, instructions="...")` — DO NOT set `webhook_event_types` or `webhook_payload_filter`; if reusing an existing trigger, clear `webhook_event_types: []` and `webhook_payload_filter: null` first) and read `Its private address.endpoint` and `bearer` (never echo them in chat). Keep `instructions` persona-neutral so the agent notifies the user in its own `SOUL.md` / voice.
