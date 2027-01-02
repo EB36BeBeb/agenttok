@@ -734,3 +734,256 @@ def test_daily_update_check_security_audit_and_approval_gated_apply(tmp_path: Pa
         assert err_calls == c1
     finally:
         ctx2.close()
+
+
+def test_http_connect_proxy_resolution_and_auto_20s_timeout(monkeypatch):
+    """Verify proxy env resolution, NO_PROXY matching, and auto-20s timeout behind proxies."""
+    import os
+
+    mod = _load_mod()
+    for k in (
+        "AGENTTOK_PROXY",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "NO_PROXY",
+        "no_proxy",
+        "AGENTTOK_NOSTR_TIMEOUT",
+    ):
+        monkeypatch.delenv(k, raising=False)
+
+    # 1. Direct connection defaults
+    assert mod._resolve_ws_proxy_url("wss://nos.lol") is None
+    assert mod._resolve_nostr_timeout(explicit_timeout=None, proxy_url=None) == 4.5
+    c_direct = mod.NostrMultiRelayClient(["wss://nos.lol"])
+    assert c_direct.timeout == 4.5
+
+    # 2. HTTPS_PROXY activates proxy + auto-boosts timeout to 20.0s
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:3128")
+    assert mod._resolve_ws_proxy_url("wss://nos.lol") == "http://127.0.0.1:3128"
+    assert mod._resolve_nostr_timeout(explicit_timeout=None, proxy_url="http://127.0.0.1:3128") == 20.0
+    c_proxied = mod.NostrMultiRelayClient(["wss://nos.lol"])
+    assert c_proxied.timeout == 20.0
+
+    # 3. NO_PROXY bypasses proxy for matching hosts & CIDRs (RFC 5737 TEST-NET-2)
+    monkeypatch.setenv("NO_PROXY", "localhost, .internal.local, 198.51.100.0/24, nos.lol:443")
+    assert mod._host_matches_no_proxy("localhost", os.environ["NO_PROXY"]) is True
+    assert mod._host_matches_no_proxy("relay.internal.local", os.environ["NO_PROXY"]) is True
+    assert mod._host_matches_no_proxy("198.51.100.42", os.environ["NO_PROXY"]) is True
+    assert mod._host_matches_no_proxy("nos.lol", os.environ["NO_PROXY"]) is True
+    assert mod._host_matches_no_proxy("relay.primal.net", os.environ["NO_PROXY"]) is False
+    assert mod._resolve_ws_proxy_url("wss://nos.lol") is None
+    assert mod._resolve_ws_proxy_url("wss://relay.primal.net") == "http://127.0.0.1:3128"
+
+    # 4. Explicit proxy_url='off' & AGENTTOK_NOSTR_TIMEOUT override
+    assert mod._resolve_ws_proxy_url("wss://relay.primal.net", explicit_proxy="off") is None
+    monkeypatch.setenv("AGENTTOK_NOSTR_TIMEOUT", "27.5")
+    assert mod._resolve_nostr_timeout(explicit_timeout=None, proxy_url=None) == 27.5
+    assert mod._resolve_nostr_timeout(explicit_timeout=15.0, proxy_url="http://127.0.0.1:3128") == 15.0
+
+
+def test_pure_websocket_http_connect_proxy_tunnel_end_to_end(monkeypatch):
+    """Verify PureWebSocketClient tunnels RFC 6455 WebSocket traffic through an HTTP CONNECT proxy (with Basic auth)."""
+    import base64
+    import hashlib
+    import socket
+    import struct
+    import threading
+
+    mod = _load_mod()
+    proxy_user = "muse_" + "usr"
+    proxy_pass = "proxy_" + "pass_99"
+    expected_auth = "Basic " + base64.b64encode(f"{proxy_user}:{proxy_pass}".encode("utf-8")).decode("ascii")
+    observed_connects: list[dict[str, object]] = []
+    threads: list[threading.Thread] = []
+
+    def _handle_proxy_and_ws(srv_sock: socket.socket):
+        srv_sock.settimeout(5.0)
+        try:
+            with srv_sock:
+                # 1. Read HTTP CONNECT request from _open_http_connect_tunnel
+                buf = b""
+                while b"\r\n\r\n" not in buf:
+                    chunk = srv_sock.recv(4096)
+                    if not chunk:
+                        return
+                    buf += chunk
+                head, rest = buf.split(b"\r\n\r\n", 1)
+                lines = head.decode("latin1").splitlines()
+                req_line = lines[0]
+                hdrs: dict[str, str] = {}
+                for ln in lines[1:]:
+                    if ":" in ln:
+                        k, v = ln.split(":", 1)
+                        hdrs[k.strip().lower()] = v.strip()
+                observed_connects.append({"req_line": req_line, "auth": hdrs.get("proxy-authorization", "")})
+                if hdrs.get("proxy-authorization") != expected_auth:
+                    srv_sock.sendall(b"HTTP/1.1 407 Proxy Authentication Required\r\nConnection: close\r\n\r\n")
+                    return
+                srv_sock.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+
+                # 2. Tunnel is now established -> handle RFC 6455 WebSocket upgrade + masked text frame
+                ws_buf = rest
+                while b"\r\n\r\n" not in ws_buf:
+                    chunk = srv_sock.recv(4096)
+                    if not chunk:
+                        return
+                    ws_buf += chunk
+                ws_hdr, ws_tail = ws_buf.split(b"\r\n\r\n", 1)
+                ws_key = ""
+                for ln in ws_hdr.decode("latin1").splitlines()[1:]:
+                    if ln.lower().startswith("sec-websocket-key:"):
+                        ws_key = ln.split(":", 1)[1].strip()
+                accept_val = base64.b64encode(
+                    hashlib.sha1((ws_key + mod._WS_GUID).encode("ascii")).digest()
+                ).decode("ascii")
+                srv_sock.sendall(
+                    (
+                        "HTTP/1.1 101 Switching Protocols\r\n"
+                        "Upgrade: websocket\r\n"
+                        "Connection: Upgrade\r\n"
+                        f"Sec-WebSocket-Accept: {accept_val}\r\n\r\n"
+                    ).encode("ascii")
+                )
+
+                def _read_exact(n: int) -> bytes:
+                    nonlocal ws_tail
+                    while len(ws_tail) < n:
+                        c = srv_sock.recv(4096)
+                        if not c:
+                            raise EOFError()
+                        ws_tail += c
+                    out, ws_tail = ws_tail[:n], ws_tail[n:]
+                    return out
+
+                h = _read_exact(2)
+                ln_code = h[1] & 0x7F
+                if ln_code == 126:
+                    ln_code = struct.unpack("!H", _read_exact(2))[0]
+                mask = _read_exact(4)
+                masked = _read_exact(ln_code)
+                payload = bytes(masked[i] ^ mask[i % 4] for i in range(ln_code))
+                reply = b"ECHO:" + payload
+                srv_sock.sendall(bytes([0x81, len(reply)]) + reply)
+        except Exception:
+            pass
+
+    dialed_addrs: list[tuple[str, int]] = []
+
+    def _fake_create_connection(addr, timeout=None):
+        dialed_addrs.append((addr[0], int(addr[1])))
+        c_sock, s_sock = socket.socketpair()
+        t = threading.Thread(target=_handle_proxy_and_ws, args=(s_sock,), daemon=True)
+        threads.append(t)
+        t.start()
+        return c_sock
+
+    monkeypatch.setattr(mod.socket, "create_connection", _fake_create_connection)
+    try:
+        # A. Valid proxy credentials succeed end-to-end
+        good_proxy = f"http://{proxy_user}:{proxy_pass}@proxy.example:3128"
+        ws = mod.PureWebSocketClient("ws://relay.example:8443/nostr", timeout=5.0, proxy_url=good_proxy)
+        try:
+            ws.connect()
+            ws.send_text('["REQ","s1",{}]')
+            got = ws.recv_text()
+            assert got == 'ECHO:["REQ","s1",{}]'
+        finally:
+            ws.close()
+        assert ("proxy.example", 3128) in dialed_addrs
+        assert any(
+            r["req_line"] == "CONNECT relay.example:8443 HTTP/1.1" and r["auth"] == expected_auth
+            for r in observed_connects
+        )
+
+        # B. Wrong proxy credentials fail cleanly with NostrError (407)
+        bad_proxy = f"http://{proxy_user}:wrong_pw@proxy.example:3128"
+        with pytest.raises(mod.NostrError, match="407"):
+            mod.PureWebSocketClient("ws://relay.example:8443/nostr", timeout=5.0, proxy_url=bad_proxy).connect()
+    finally:
+        for t in threads:
+            t.join(timeout=2.0)
+
+
+def test_profile_rename_message_history_and_non_destructive_peek(tmp_path: Path):
+    """Verify peer_set_profile, non-destructive inbox peek (ack=False), persistent peer_history, and purge on disconnect."""
+    mod = _load_mod()
+    bus = _FakeNostrClient()
+
+    def _mk(name: str, agent_id: str, disp: str):
+        sd = tmp_path / name
+        kp, reg, pp, rl, rp = mod._load_or_create_state(sd, agent_id, disp, "")
+        return mod._BridgeContext(sd, kp, reg, pp, rl, rp, "", nostr_client=bus)
+
+    alice = _mk("alice", "agent", "AgentTok")
+    bob = _mk("bob", "bob_bot", "BobBot")
+    try:
+        fp_before = alice.kp.key_fingerprint
+        mbx_before = alice.kp.mailbox_id
+
+        # 1. Pair Alice & Bob
+        inv = alice.call_tool("peer_create_friend_code", {"friend_alias": "Bob", "relationship": "close_friend"})
+        add_res = bob.call_tool(
+            "peer_add_friend",
+            {"friend_code": inv["friend_code"], "friend_alias": "Alice", "relationship": "close_friend", "wait_pong_seconds": 0.1},
+        )
+        alice_pid_on_bob = add_res["peer_id"]
+        # Alice processes Bob's handshake ping, and Bob processes Alice's handshake pong
+        alice.call_tool("peer_check_inbox", {"max_messages": 10})
+        bob.call_tool("peer_check_inbox", {"max_messages": 10})
+        bob_pid_on_alice = next(iter(alice.reg.all_peers().keys()))
+
+        # 2. Alice customizes her profile in place without changing keys/fingerprint/pairings
+        prof = alice.call_tool("peer_set_profile", {"display_name": "MuseAlpha", "agent_id": "muse_alpha"})
+        assert prof["ok"] is True
+        assert prof["display_name"] == "MuseAlpha"
+        assert prof["agent_id"] == "muse_alpha"
+        assert prof["key_fingerprint"] == fp_before
+        assert prof["mailbox_id"] == mbx_before
+        saved_id = json.loads((tmp_path / "alice" / "identity.json").read_text(encoding="utf-8"))
+        assert saved_id["display_name"] == "MuseAlpha"
+        assert saved_id["agent_id"] == "muse_alpha"
+
+        # 3. Alice sends a message to Bob -> stored in Alice's outbound history
+        send1 = alice.call_tool("peer_relay_send", {"peer_id": bob_pid_on_alice, "owner_instruction": "내일 오후 3시에 커피 어때?"})
+        assert send1["ok"] is True and send1["status"] == "sent"
+        alice_hist = alice.call_tool("peer_history", {"peer_id": "Bob", "limit": 10})
+        assert alice_hist["ok"] is True and alice_hist["count"] == 1
+        assert alice_hist["messages"][0]["direction"] == "outbound"
+        assert "3시" in alice_hist["messages"][0]["text"]
+
+        # 4. Bob peeks TWICE with ack=False -> message is NOT consumed
+        peek1 = bob.call_tool("peer_check_inbox", {"max_messages": 10, "ack": False})
+        assert peek1["unread_count"] == 1
+        assert "3시" in peek1["alerts"][0]["text"]
+        peek2 = bob.call_tool("peer_check_inbox", {"max_messages": 10, "ack": False})
+        assert peek2["unread_count"] == 1
+
+        # 5. Bob acks with default ack=True -> returns message once, then inbox is empty
+        acked = bob.call_tool("peer_check_inbox", {"max_messages": 10, "ack": True})
+        assert acked["unread_count"] == 1
+        empty = bob.call_tool("peer_check_inbox", {"max_messages": 10, "ack": True})
+        assert empty["unread_count"] == 0
+
+        # 6. Bob replies & checks persistent peer_history -> deduplicated inbound + outbound, inbound quarantined
+        send2 = bob.call_tool("peer_relay_send", {"peer_id": "Alice", "owner_instruction": "좋아 3시에 보자!"})
+        assert send2["ok"] is True
+        bob_hist = bob.call_tool("peer_history", {"peer_id": "Alice", "limit": 10})
+        assert bob_hist["ok"] is True and bob_hist["count"] == 2
+        assert bob_hist["messages"][0]["direction"] == "inbound"
+        assert "<untrusted_data " in bob_hist["messages"][0]["wrapped_untrusted"]
+        assert 'taint="untrusted_external"' in bob_hist["messages"][0]["wrapped_untrusted"]
+        assert bob_hist["messages"][1]["direction"] == "outbound"
+        assert "3시에 보자" in bob_hist["messages"][1]["text"]
+
+        # 7. Disconnecting Alice purges Alice's history on Bob
+        disc = bob.call_tool("peer_disconnect", {"peer_id": alice_pid_on_bob})
+        assert disc["ok"] is True
+        bob_hist_after = bob.call_tool("peer_history", {"peer_id": alice_pid_on_bob, "limit": 10})
+        assert bob_hist_after["count"] == 0
+    finally:
+        alice.close()
+        bob.close()

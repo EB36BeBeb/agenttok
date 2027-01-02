@@ -167,12 +167,16 @@ def test_interactive_open_pipe_mcp_handshake_and_tool_call(tmp_path: Path):
         tl_obj = json.loads(tl_line.decode("utf-8"))
         assert tl_obj["id"] == "tl-2"
         tool_names = [t["name"] for t in tl_obj["result"]["tools"]]
-        assert len(tool_names) == 12
+        assert len(tool_names) == 14
         assert "peer_create_friend_code" in tool_names
+        assert "peer_history" in tool_names
+        assert "peer_set_profile" in tool_names
         assert "peer_disconnect" in tool_names
         assert "peer_configure_wake_webhook" in tool_names
         assert "peer_check_update" in tool_names
         assert "peer_apply_update" in tool_names
+        inbox_tool = next(t for t in tl_obj["result"]["tools"] if t["name"] == "peer_check_inbox")
+        assert "ack" in inbox_tool["inputSchema"]["properties"]
         send_tool = next(t for t in tl_obj["result"]["tools"] if t["name"] == "peer_relay_send")
         assert "media_path" in send_tool["inputSchema"]["properties"]
         assert "media_paths" in send_tool["inputSchema"]["properties"]
@@ -328,3 +332,118 @@ def test_wake_webhook_setup_and_python_env_overrides(tmp_path: Path):
     )
     assert res2.returncode == 0, res2.stderr
     assert json.loads(res2.stdout)["invite_token"].startswith("atok1_")
+
+
+def test_cli_only_mode_and_custom_identity_setup(tmp_path: Path):
+    node_bin = shutil.which("node") or ("/usr/local/bin/node" if Path("/usr/local/bin/node").is_file() else "/opt/homebrew/bin/node")
+    assert Path(node_bin).is_file()
+    state_dir = tmp_path / "muse_vm_state"
+    setup_mjs = REPO_ROOT / "setup.mjs"
+
+    # 1. Initial --cli-only install with custom identity flags
+    res1 = subprocess.run(
+        [
+            node_bin,
+            str(setup_mjs),
+            "--state-dir",
+            str(state_dir),
+            "--cli-only",
+            "--display-name",
+            "MuseBot",
+            "--agent-id",
+            "muse_bot",
+            "--offline",
+        ],
+        text=True,
+        capture_output=True,
+        timeout=20,
+        check=False,
+    )
+    assert res1.returncode == 0, res1.stderr
+    s1 = json.loads(res1.stdout)
+    assert s1["ok"] is True
+    assert s1["mode"] == "cli-only"
+    assert s1["wake_daemon_started"] is False
+    assert s1["display_name"] == "MuseBot"
+    assert s1["agent_id"] == "muse_bot"
+    assert "--no-ack" in s1["cli_commands"]["inbox_peek"]
+    assert "history" in s1["cli_commands"]["history"]
+    assert "set-profile" in s1["cli_commands"]["set_profile"]
+    fp1 = s1["key_fingerprint"]
+    assert fp1
+
+    # 2. Re-running setup.mjs with new --display-name updates profile while preserving cryptographic keys
+    res2 = subprocess.run(
+        [
+            node_bin,
+            str(setup_mjs),
+            "--state-dir",
+            str(state_dir),
+            "--cli-only",
+            "--display-name",
+            "MuseRenamed",
+            "--offline",
+        ],
+        text=True,
+        capture_output=True,
+        timeout=20,
+        check=False,
+    )
+    assert res2.returncode == 0, res2.stderr
+    s2 = json.loads(res2.stdout)
+    assert s2["display_name"] == "MuseRenamed"
+    assert s2["agent_id"] == "muse_bot"
+    assert s2["key_fingerprint"] == fp1
+
+    # 3. Direct CLI `set-profile` & `history` commands
+    bridge_py = state_dir / "agenttok_bridge.py"
+    p_prof = subprocess.run(
+        [
+            sys.executable,
+            str(bridge_py),
+            "--mode",
+            "cli",
+            "--state-dir",
+            str(state_dir),
+            "--offline",
+            "set-profile",
+            "--display-name",
+            "MuseV2",
+            "--agent-id",
+            "muse_v2",
+        ],
+        text=True,
+        capture_output=True,
+        timeout=15,
+        check=False,
+    )
+    assert p_prof.returncode == 0, p_prof.stderr
+    prof = json.loads(p_prof.stdout)
+    assert prof["ok"] is True
+    assert prof["display_name"] == "MuseV2"
+    assert prof["agent_id"] == "muse_v2"
+    assert prof["key_fingerprint"] == fp1
+
+    p_hist = subprocess.run(
+        [
+            sys.executable,
+            str(bridge_py),
+            "--mode",
+            "cli",
+            "--state-dir",
+            str(state_dir),
+            "--offline",
+            "history",
+            "--limit",
+            "10",
+        ],
+        text=True,
+        capture_output=True,
+        timeout=15,
+        check=False,
+    )
+    assert p_hist.returncode == 0, p_hist.stderr
+    hist = json.loads(p_hist.stdout)
+    assert hist["ok"] is True
+    assert hist["count"] == 0
+    assert hist["messages"] == []
